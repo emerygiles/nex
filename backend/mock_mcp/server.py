@@ -6,6 +6,7 @@ the bundled APT scenario, so the full agent loop runs with zero Splunk setup.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 SCENARIO_PATH = Path(__file__).resolve().parents[2] / "data" / "apt_scenario" / "scenario.json"
@@ -38,24 +39,16 @@ class MockMCP:
         return list(seen.values())
 
     def run_search(self, spl: str) -> dict:
-        """Very small SPL emulator: match events by non-empty eventName / technique tokens.
+        """Very small SPL emulator: apply the field=value filters before the first pipe.
 
-        NOTE: empty tokens must never match (an empty string is a substring of everything),
-        and a bare technique id (e.g. 'T1537') matches by technique only.
+        `index` is ignored (demo events do not carry it) and a bare technique id
+        (e.g. 'T1537') matches by technique. A query with no filters matches nothing.
         """
-        spl_l = spl.lower()
+        terms = [(k, v.strip('"').lower()) for k, v in re.findall(r'(\w+)=("[^"]*"|\S+)', spl.split("|")[0])
+                 if k != "index"] or [("technique", spl.strip().lower())]
 
         def matches(ev: dict) -> bool:
-            en = ev.get("eventName") or ""
-            if en and en.lower() in spl_l:
-                return True
-            if ev["technique"].lower() in spl_l:
-                return True
-            # Sourcetype only counts when the query also narrows by a real event field,
-            # so a broad 'sourcetype=aws:cloudtrail' doesn't sweep in unrelated events.
-            if ev["sourcetype"].lower() in spl_l and (en and en.lower() in spl_l):
-                return True
-            return False
+            return all(str(ev.get(k, "")).lower() == v for k, v in terms)
 
         hits = [ev for ev in self._scenario["events"] if matches(ev)]
         total = sum(ev.get("count", 1) for ev in hits)

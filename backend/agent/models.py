@@ -87,21 +87,26 @@ class ModelClient:
 
     def _write_scripted(self, technique):
         g = self._mcp.planted_gap if self._mcp is not None and hasattr(self._mcp, "planted_gap") else {}
-        if g:
+        if g.get("technique") == technique:  # the scenario's answer only fits its own technique
             return {
                 "name": g.get("name", f"Detection for {technique}") + f" ({technique})",
                 "spl": g["candidate_spl"],
                 "sigma": g.get("candidate_sigma", {"title": f"{technique} detection", "level": "high"}),
                 "severity": "high", "technique": technique, "tactic": g.get("tactic", ""),
             }
-        # Real-mode safety net: a valid, index-scoped SPL grounded on the technique's evidence.
+        # Safety net: filter on real log fields from the evidence. The ATT&CK label is only a last
+        # resort, because production logs do not carry one.
         samples = self._mcp.sample_events(technique) if self._mcp and hasattr(self._mcp, "sample_events") else []
-        st = samples[0].get("sourcetype", "") if samples else ""
-        st_clause = f"sourcetype={st} " if st else ""
+        ev = samples[0] if samples else {}
+        # shortcut: one event-type field is broad (EventCode=1 is every process start), add
+        # behaviour filters once there is benign data to tune against.
+        field = next((f for f in ("eventName", "eventType", "EventCode") if ev.get(f)), None)
+        st_clause = f'sourcetype="{ev["sourcetype"]}" ' if ev.get("sourcetype") else ""
+        clause = f'{field}="{ev[field]}"' if field else f"technique={technique}"
         return {
             "name": f"Detection for {technique}",
-            "spl": f"search index={settings.splunk_index} {st_clause}technique={technique} "
-                   f"| stats count by user sourcetype | where count > 0",
+            "spl": f"search index={settings.splunk_index} {st_clause}{clause} "
+                   f"| stats count by sourcetype | where count > 0",
             "sigma": {"title": f"{technique} detection", "level": "high"},
             "severity": "high", "technique": technique, "tactic": "",
         }
